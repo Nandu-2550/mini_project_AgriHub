@@ -1,0 +1,280 @@
+import React, { useState, useContext } from 'react';
+import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { Eye, EyeOff } from 'lucide-react';
+import { AuthContext } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import OTPModal from '../components/OTPModal';
+import logo from '../assets/agrishield-logo.png';
+
+const statesData = {
+  "Andhra Pradesh": ["Anantapur", "Chittoor", "East Godavari", "Guntur"],
+  "Arunachal Pradesh": ["Tawang", "West Kameng", "East Kameng"],
+  "Assam": ["Baksa", "Barpeta", "Biswanath"],
+  "Bihar": ["Araria", "Arwal", "Aurangabad"],
+  "Chhattisgarh": ["Balod", "Baloda Bazar", "Balrampur"],
+  "Goa": ["North Goa", "South Goa"],
+  "Gujarat": ["Ahmedabad", "Amreli", "Anand"],
+  "Haryana": ["Ambala", "Bhiwani", "Charkhi Dadri"],
+  "Himachal Pradesh": ["Bilaspur", "Chamba", "Hamirpur"],
+  "Jharkhand": ["Bokaro", "Chatra", "Deoghar"],
+  "Karnataka": [
+    "Bagalkote", "Ballari", "Belagavi", "Bengaluru Rural", "Bengaluru Urban",
+    "Bidar", "Chamarajanagar", "Chikkaballapur", "Chikkamagaluru", "Chitradurga",
+    "Dakshina Kannada", "Davanagere", "Dharwad", "Gadag", "Hassan",
+    "Haveri", "Kalaburagi", "Kodagu", "Kolar", "Koppal", "Mandya",
+    "Mysuru", "Raichur", "Ramanagara", "Shivamogga", "Tumakuru", "Udupi",
+    "Uttara Kannada", "Vijayapura", "Yadgir", "Vijayanagara"
+  ],
+  "Kerala": ["Alappuzha", "Ernakulam", "Idukki"],
+  "Madhya Pradesh": ["Agar Malwa", "Alirajpur", "Anuppur"],
+  "Maharashtra": ["Ahmednagar", "Akola", "Amravati"],
+  "Manipur": ["Bishnupur", "Chandel", "Churachandpur"],
+  "Meghalaya": ["East Garo Hills", "East Jaintia Hills"],
+  "Mizoram": ["Aizawl", "Champhai", "Kolasib"],
+  "Nagaland": ["Dimapur", "Kiphire", "Kohima"],
+  "Odisha": ["Angul", "Balangir", "Balasore"],
+  "Punjab": ["Amritsar", "Barnala", "Bathinda"],
+  "Rajasthan": ["Ajmer", "Alwar", "Banswara"],
+  "Sikkim": ["East Sikkim", "North Sikkim", "South Sikkim", "West Sikkim"],
+  "Tamil Nadu": ["Ariyalur", "Chengalpattu", "Chennai"],
+  "Telangana": ["Adilabad", "Bhadradri Kothagudem", "Hyderabad"],
+  "Tripura": ["Dhalai", "Gomati", "Khowai"],
+  "Uttar Pradesh": ["Agra", "Aligarh", "Ambedkar Nagar"],
+  "Uttarakhand": ["Almora", "Bageshwar", "Chamoli"],
+  "West Bengal": ["Alipurduar", "Bankura", "Birbhum"]
+};
+
+const statesList = Object.keys(statesData);
+
+/**
+ * Persist session data to localStorage immediately after successful auth.
+ *
+ * Writes two keys consumed by ProtectedRoute:
+ *  - `userToken`   — JWT bearer token (or any opaque session token)
+ *  - `userProfile` — lightweight user object (name, state, district)
+ *
+ * Also mirrors to the AuthContext keys (agrishield_token / agrishield_user)
+ * so the existing context-based components continue to work.
+ *
+ * Throws a descriptive Error on storage quota failure so the caller can
+ * surface it gracefully.
+ */
+const persistSession = (token, user) => {
+  try {
+    // Keys required by ProtectedRoute (offline route guard)
+    localStorage.setItem('userToken', token);
+    localStorage.setItem('userProfile', JSON.stringify({
+      name: user.name,
+      state: user.state,
+      district: user.district,
+    }));
+
+    // Mirror to existing AuthContext keys — keeps context-based reads consistent
+    localStorage.setItem('agrishield_token', token);
+    localStorage.setItem('agrishield_user', JSON.stringify(user));
+  } catch (storageErr) {
+    // Likely a QuotaExceededError — translate to user-friendly message
+    const isQuota =
+      storageErr instanceof DOMException &&
+      (storageErr.code === 22 ||
+        storageErr.code === 1014 ||
+        storageErr.name === 'QuotaExceededError' ||
+        storageErr.name === 'NS_ERROR_DOM_QUOTA_REACHED');
+
+    throw new Error(
+      isQuota
+        ? 'Your device storage is full. Please free up space and try again.'
+        : 'Could not save your session locally. Please try again.'
+    );
+  }
+};
+
+const Onboarding = () => {
+  const [isLogin, setIsLogin] = useState(true);
+  const [showOTP, setShowOTP] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [formData, setFormData] = useState({
+    name: '',
+    identifier: '', // Used for login (email or phone)
+    phone: '',      // Used for register
+    email: '',      // Used for register (optional)
+    password: '',
+    state: 'Karnataka',
+    district: 'Mandya'
+  });
+
+  const { login, register } = useContext(AuthContext);
+  const { t, lang, setLang } = useLanguage();
+  const navigate = useNavigate();
+
+  const currentDistricts = statesData[formData.state] || [];
+
+  const handleChange = (e) => {
+    setFormData({ ...formData, [e.target.name]: e.target.value });
+    // Reset district if state changes
+    if (e.target.name === 'state') {
+      setFormData(prev => ({ ...prev, district: statesData[e.target.value][0] }));
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      if (isLogin) {
+        const payload = formData.identifier.includes('@')
+          ? { email: formData.identifier, password: formData.password }
+          : { phone: formData.identifier, password: formData.password };
+
+        const response = await login(payload);
+
+        // Persist session to localStorage before navigating.
+        // Both writes must succeed; any storage error is surfaced to the user.
+        persistSession(response.data.token, response.data.user);
+
+        toast.success("Welcome back!");
+        navigate('/dashboard');
+      } else {
+        const response = await register({
+          name: formData.name,
+          phone: formData.phone,
+          email: formData.email,
+          password: formData.password,
+          state: formData.state,
+          district: formData.district
+        });
+
+        // Persist immediately on registration as well, before OTP modal
+        persistSession(response.data.token, response.data.user);
+
+        toast.success("Registration successful! Verify OTP.");
+        setShowOTP(true);
+      }
+    } catch (err) {
+      // Surface storage quota errors and auth errors the same way
+      const message =
+        err.message && !err.response
+          ? err.message // Our own persistSession error
+          : (err.response?.data?.errors?.[0]?.msg || "An error occurred");
+      toast.error(message);
+    }
+  };
+
+  const handleVerifyOTP = (code) => {
+    setShowOTP(false);
+    toast.success("OTP Verified!");
+    navigate('/dashboard');
+  };
+
+  return (
+    <div className="page-container flex-col items-center justify-center" style={{ minHeight: '100vh', paddingBottom: 0, position: 'relative' }}>
+      <div style={{ position: 'absolute', top: 16, right: 16, zIndex: 2, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+        <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{t('lang.label')}</span>
+        <select
+          value={lang}
+          onChange={(e) => setLang(e.target.value)}
+          style={{
+            backgroundColor: 'transparent',
+            color: 'var(--text-secondary)',
+            border: '1px solid var(--primary-color)',
+            borderRadius: '4px',
+            fontSize: '12px',
+            padding: '4px 8px',
+            minWidth: '90px',
+            cursor: 'pointer',
+            outline: 'none',
+          }}
+        >
+          <option value="en">English</option>
+          <option value="kn">ಕನ್ನಡ</option>
+          <option value="hi">हिन्दी</option>
+        </select>
+      </div>
+      <div className="hero-wrapper">
+        <div className="hero-glow" />
+        <img src={logo} alt="AgriHub AI" className="logo-glow" style={{ height: 120, width: 'auto', zIndex: 1, marginBottom: '1rem' }} />
+        <h1 className="mb-3 text-center" style={{ fontSize: '32px', zIndex: 1 }}>{t('onboarding.appName')}</h1>
+      </div>
+
+      <div className="card w-full" style={{ maxWidth: 420, position: 'relative', zIndex: 1 }}>
+        <h2 className="mb-3">{isLogin ? t('btn.login') : t('btn.register')}</h2>
+
+        <form onSubmit={handleSubmit}>
+          {!isLogin && (
+            <input
+              type="text" name="name" placeholder="Full Name" required
+              value={formData.name} onChange={handleChange}
+            />
+          )}
+
+          {isLogin ? (
+            <input
+              type="text" name="identifier" placeholder="Email or Phone Number" required
+              value={formData.identifier} onChange={handleChange}
+            />
+          ) : (
+            <>
+              <input
+                type="email" name="email" placeholder="Email Address (Optional)"
+                value={formData.email} onChange={handleChange}
+              />
+              <input
+                type="tel" name="phone" placeholder="Phone Number" required
+                pattern="[0-9]{10}" title="10 digit phone number"
+                value={formData.phone} onChange={handleChange}
+              />
+            </>
+          )}
+
+          <div style={{ position: 'relative' }}>
+            <input
+              type={showPassword ? "text" : "password"}
+              name="password" placeholder="Password" required minLength="6"
+              value={formData.password} onChange={handleChange}
+              style={{ paddingRight: '40px' }}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword(!showPassword)}
+              style={{
+                position: 'absolute', right: '12px', top: '12px',
+                background: 'none', border: 'none', color: 'var(--text-secondary)'
+              }}
+            >
+              {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+            </button>
+          </div>
+
+          {!isLogin && (
+            <>
+              <select name="state" value={formData.state} onChange={handleChange} required>
+                {statesList.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <select name="district" value={formData.district} onChange={handleChange} required>
+                {currentDistricts.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </>
+          )}
+
+          <button type="submit" className="btn-primary mb-2">
+            {isLogin ? t('btn.login') : t('btn.register')}
+          </button>
+        </form>
+
+        <p className="text-center mt-2">
+          {isLogin ? t('onboarding.loginPrompt') : t('onboarding.registerPrompt')}
+          <span
+            style={{ color: 'var(--accent-color)', cursor: 'pointer', fontWeight: 'bold' }}
+            onClick={() => { setIsLogin(!isLogin); setFormData({ ...formData, password: '' }); }}
+          >
+            {isLogin ? t('btn.register') : t('btn.login')}
+          </span>
+        </p>
+      </div>
+
+      <OTPModal isOpen={showOTP} phone={formData.phone} onVerify={handleVerifyOTP} />
+    </div>
+  );
+};
+
+export default Onboarding;
