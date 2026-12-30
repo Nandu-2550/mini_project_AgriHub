@@ -2,6 +2,11 @@ const express = require("express");
 const router = express.Router();
 const axios = require("axios");
 
+// In-memory caches to speed up post-login dashboard loads
+const geoCache = new Map(); // district -> { lat, lon }
+const weatherCache = new Map(); // district -> { data, expiresAt }
+const WEATHER_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
 // @route   GET api/weather?district=Mandya
 router.get("/", async (req, res) => {
   try {
@@ -10,29 +15,40 @@ router.get("/", async (req, res) => {
       return res.status(400).json({ msg: "District parameter is required" });
     }
 
+    const cacheKey = district.trim().toLowerCase();
+    const cachedWeather = weatherCache.get(cacheKey);
+    if (cachedWeather && cachedWeather.expiresAt > Date.now()) {
+      return res.json(cachedWeather.data);
+    }
+
     const apiKey = process.env.OPENWEATHER_API_KEY;
     if (!apiKey) {
       return res.status(500).json({ msg: "OpenWeather API key not configured" });
     }
 
-    // 1. Geocoding
-    const cleanDistrict = district.replace(/( Urban| Rural)$/i, '').trim();
-    const geoUrl = `http://api.openweathermap.org/geo/1.0/direct?q=${cleanDistrict},Karnataka,India&limit=1&appid=${apiKey}`;
-    const geoResponse = await axios.get(geoUrl);
-    
-    if (!geoResponse.data || geoResponse.data.length === 0) {
-      return res.status(404).json({ msg: "Location not found" });
+    // 1. Geocoding (cached forever per district)
+    let coords = geoCache.get(cacheKey);
+    if (!coords) {
+      const cleanDistrict = district.replace(/( Urban| Rural)$/i, '').trim();
+      const geoUrl = `http://api.openweathermap.org/geo/1.0/direct?q=${encodeURIComponent(cleanDistrict)},Karnataka,India&limit=1&appid=${apiKey}`;
+      const geoResponse = await axios.get(geoUrl, { timeout: 6000 });
+
+      if (!geoResponse.data || geoResponse.data.length === 0) {
+        return res.status(404).json({ msg: "Location not found" });
+      }
+      coords = { lat: geoResponse.data[0].lat, lon: geoResponse.data[0].lon };
+      geoCache.set(cacheKey, coords);
     }
 
-    const { lat, lon } = geoResponse.data[0];
+    const { lat, lon } = coords;
 
-    // 2. Current Weather
+    // 2 & 3. Fetch Current Weather and 5-day Forecast in parallel
     const weatherUrl = `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&units=metric&appid=${apiKey}`;
-    const weatherRes = await axios.get(weatherUrl);
-    
-    // 3. Forecast (5-day / 3-hour, we'll pick daily max/min)
     const forecastUrl = `https://api.openweathermap.org/data/2.5/forecast?lat=${lat}&lon=${lon}&units=metric&appid=${apiKey}`;
-    const forecastRes = await axios.get(forecastUrl);
+    const [weatherRes, forecastRes] = await Promise.all([
+      axios.get(weatherUrl, { timeout: 6000 }),
+      axios.get(forecastUrl, { timeout: 6000 })
+    ]);
 
     // Process forecast to get daily min/max
     const dailyForecasts = {};
@@ -66,6 +82,11 @@ router.get("/", async (req, res) => {
       },
       forecast: forecastArray
     };
+
+    weatherCache.set(cacheKey, {
+      data: response,
+      expiresAt: Date.now() + WEATHER_CACHE_TTL_MS
+    });
 
     res.json(response);
   } catch (err) {

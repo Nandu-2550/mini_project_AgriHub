@@ -6,11 +6,16 @@ const mongoose = require("mongoose");
 const { body, validationResult } = require("express-validator");
 const User = require("../models/User");
 const auth = require("../middleware/auth");
+const { ensureDB } = require("../config/db");
 const { isValidPhoneNumber } = require("libphonenumber-js");
 
-// Middleware to check database connectivity
-const checkDbConnection = (req, res, next) => {
-  if (mongoose.connection.readyState !== 1) {
+// Middleware to check/wait for database connectivity cleanly on cold starts
+const checkDbConnection = async (req, res, next) => {
+  if (mongoose.connection.readyState === 1) {
+    return next();
+  }
+  const connected = await ensureDB();
+  if (!connected) {
     return res.status(503).json({
       msg: "Database is not connected. Please verify that your MongoDB cluster is active and your current IP address is whitelisted in MongoDB Atlas Network Access."
     });
@@ -44,33 +49,39 @@ router.post(
         });
       }
 
-      let userByPhone = await User.findOne({ phone: cleanPhone });
-      if (userByPhone) {
-        return res.status(400).json({ errors: [{ msg: "User with this phone number already exists" }] });
-      }
-
-      const cleanEmail = email && typeof email === "string" && email.trim() !== "" 
-        ? email.trim().toLowerCase() 
+      const cleanEmail = email && typeof email === "string" && email.trim() !== ""
+        ? email.trim().toLowerCase()
         : undefined;
 
-      if (cleanEmail) {
-        let userByEmail = await User.findOne({ email: cleanEmail });
-        if (userByEmail) {
-          return res.status(400).json({ errors: [{ msg: "User with this email already exists" }] });
+      // Single combined DB lookup instead of 2 sequential round-trips
+      const duplicateCriteria = cleanEmail
+        ? [{ phone: cleanPhone }, { email: cleanEmail }]
+        : [{ phone: cleanPhone }];
+
+      const existingUser = await User.findOne({ $or: duplicateCriteria })
+        .select("phone email")
+        .lean();
+
+      if (existingUser) {
+        if (existingUser.phone === cleanPhone) {
+          return res.status(400).json({ errors: [{ msg: "User with this phone number already exists" }] });
         }
+        return res.status(400).json({ errors: [{ msg: "User with this email already exists" }] });
       }
 
-      const user = new User({ 
-        name: typeof name === "string" ? name.trim() : name, 
-        phone: cleanPhone, 
-        email: cleanEmail, 
-        password, 
-        state, 
-        district 
+      // 8 rounds is ~4x faster than 10 rounds in pure-JS bcryptjs on low-CPU containers
+      const salt = await bcrypt.genSalt(8);
+      const hashedPassword = await bcrypt.hash(password, salt);
+
+      const user = new User({
+        name: typeof name === "string" ? name.trim() : name,
+        phone: cleanPhone,
+        email: cleanEmail,
+        password: hashedPassword,
+        state,
+        district
       });
-      
-      const salt = await bcrypt.genSalt(10);
-      user.password = await bcrypt.hash(password, salt);
+
       await user.save();
 
       const payload = { id: user.id };
@@ -119,31 +130,29 @@ router.post(
     }
 
     try {
-      let user;
-      if (email) {
-        const cleanEmail = email.trim().toLowerCase();
-        user = await User.findOne({ email: cleanEmail });
-      } else if (phone) {
-        const cleanPhone = phone.trim();
-        user = await User.findOne({ phone: cleanPhone });
-      }
+      const query = email
+        ? { email: email.trim().toLowerCase() }
+        : { phone: phone.trim() };
+
+      // Lean read skips full Mongoose hydration overhead
+      const user = await User.findOne(query).lean();
 
       if (!user) {
         return res.status(400).json({ errors: [{ msg: "Invalid Credentials" }] });
       }
 
-      const isMatch = await user.comparePassword(password);
+      const isMatch = await bcrypt.compare(password, user.password);
       if (!isMatch) {
         return res.status(400).json({ errors: [{ msg: "Invalid Credentials" }] });
       }
 
-      const payload = { id: user.id };
+      const userId = user._id.toString();
+      const payload = { id: userId };
       const secret = process.env.JWT_SECRET || "default_jwt_secret_agrihub";
       const token = jwt.sign(payload, secret, { expiresIn: "7d" });
 
-      const userResponse = user.toObject();
-      delete userResponse.password;
-      return res.json({ token, user: userResponse });
+      delete user.password;
+      return res.json({ token, user });
     } catch (err) {
       console.error("Login error:", err);
 
@@ -161,7 +170,7 @@ router.post(
 // @route   GET api/auth/me
 router.get("/me", [checkDbConnection, auth], async (req, res) => {
   try {
-    const user = await User.findById(req.user.id).select("-password");
+    const user = await User.findById(req.user.id).select("-password").lean();
     res.json(user);
   } catch (err) {
     console.error("Auth /me error:", err);
@@ -199,7 +208,7 @@ router.put(
           return res.status(400).json({ msg: "The phone number is invalid. Please enter a real 10-digit mobile number." });
         }
         if (formattedPhone !== user.phone) {
-          const existingPhone = await User.findOne({ phone: formattedPhone, _id: { $ne: user._id } });
+          const existingPhone = await User.findOne({ phone: formattedPhone, _id: { $ne: user._id } }).select("_id").lean();
           if (existingPhone) {
             return res.status(400).json({ msg: "Another account is already using this phone number." });
           }
@@ -213,7 +222,7 @@ router.put(
           : undefined;
 
         if (cleanEmail) {
-          const existingEmail = await User.findOne({ email: cleanEmail, _id: { $ne: user._id } });
+          const existingEmail = await User.findOne({ email: cleanEmail, _id: { $ne: user._id } }).select("_id").lean();
           if (existingEmail) {
             return res.status(400).json({ msg: "Another account is already using this email." });
           }

@@ -1,17 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import toast, { Toaster } from "react-hot-toast";
 import { getUnsyncedLogs, markLogsSynced } from "./db/localForage";
 import api from "./api/client";
 import Onboarding from "./pages/Onboarding";
-import Dashboard from "./pages/Dashboard";
-import DiagnoseScan from "./pages/DiagnoseScan";
-import JobBoard from "./pages/JobBoard";
-import Machinery from "./pages/Machinery";
-import Weather from "./pages/Weather";
-import CropMarket from "./pages/CropMarket";
-import Schemes from "./pages/Schemes";
-import Loans from "./pages/Loans";
 import OfflineBanner from "./components/OfflineBanner";
 import LanguageSwitcher from "./components/LanguageSwitcher";
 import ProfileCornerButton from "./components/ProfileCornerButton";
@@ -20,7 +12,22 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { LanguageProvider } from "./context/LanguageContext";
 import { ThemeProvider } from "./context/ThemeContext";
 
-import Profile from "./pages/Profile";
+// Route-level code splitting so Onboarding loads fast without downloading heavy chunks upfront
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const DiagnoseScan = lazy(() => import("./pages/DiagnoseScan"));
+const JobBoard = lazy(() => import("./pages/JobBoard"));
+const Machinery = lazy(() => import("./pages/Machinery"));
+const Weather = lazy(() => import("./pages/Weather"));
+const CropMarket = lazy(() => import("./pages/CropMarket"));
+const Schemes = lazy(() => import("./pages/Schemes"));
+const Loans = lazy(() => import("./pages/Loans"));
+const Profile = lazy(() => import("./pages/Profile"));
+
+const PageLoader = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div className="w-8 h-8 rounded-full border-2 border-emerald-400/30 border-t-emerald-400 animate-spin" />
+  </div>
+);
 
 const App = () => {
   useEffect(() => {
@@ -82,90 +89,92 @@ const App = () => {
             <ProfileCornerButton />
             <LanguageSwitcher />
           </div>
-          <Routes>
-            {/* Public routes — no token required */}
-            <Route path="/" element={<Onboarding />} />
+          <Suspense fallback={<PageLoader />}>
+            <Routes>
+              {/* Public routes — no token required */}
+              <Route path="/" element={<Onboarding />} />
 
-          {/* Protected routes — require userToken in localStorage.
-              ProtectedRoute reads localStorage directly on every render,
-              so the check survives hard refreshes and offline navigation. */}
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/diagnose"
-            element={
-              <ProtectedRoute>
-                <DiagnoseScan />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/jobs"
-            element={
-              <ProtectedRoute>
-                <JobBoard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/machinery"
-            element={
-              <ProtectedRoute>
-                <Machinery />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/weather"
-            element={
-              <ProtectedRoute>
-                <Weather />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/market"
-            element={
-              <ProtectedRoute>
-                <CropMarket />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/schemes"
-            element={
-              <ProtectedRoute>
-                <Schemes />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/loans"
-            element={
-              <ProtectedRoute>
-                <Loans />
-              </ProtectedRoute>
-            }
-          />
+              {/* Protected routes — require userToken in localStorage.
+                  ProtectedRoute reads localStorage directly on every render,
+                  so the check survives hard refreshes and offline navigation. */}
+              <Route
+                path="/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <Dashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/diagnose"
+                element={
+                  <ProtectedRoute>
+                    <DiagnoseScan />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/jobs"
+                element={
+                  <ProtectedRoute>
+                    <JobBoard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/machinery"
+                element={
+                  <ProtectedRoute>
+                    <Machinery />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/weather"
+                element={
+                  <ProtectedRoute>
+                    <Weather />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/market"
+                element={
+                  <ProtectedRoute>
+                    <CropMarket />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/schemes"
+                element={
+                  <ProtectedRoute>
+                    <Schemes />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/loans"
+                element={
+                  <ProtectedRoute>
+                    <Loans />
+                  </ProtectedRoute>
+                }
+              />
 
-          <Route
-            path="/profile"
-            element={
-              <ProtectedRoute>
-                <Profile />
-              </ProtectedRoute>
-            }
-          />
+              <Route
+                path="/profile"
+                element={
+                  <ProtectedRoute>
+                    <Profile />
+                  </ProtectedRoute>
+                }
+              />
 
-          {/* Catch-all — redirect unknown paths to root */}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+              {/* Catch-all — redirect unknown paths to root */}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
         <OfflineBanner />
         <VoiceBot />
       </BrowserRouter>

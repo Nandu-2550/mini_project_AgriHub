@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { Eye, EyeOff, MapPin, Lock, Mail, Phone, User } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AuthContext } from '../context/AuthContext';
+import { wakeUpBackend } from '../api/client';
 import OTPModal from '../components/OTPModal';
 import ProgressButton from '../components/ui/ProgressButton';
 import { statesData, statesList } from '../data/statesData';
@@ -77,6 +78,7 @@ const Onboarding = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState(false);
+  const [slowNotice, setSlowNotice] = useState(false);
   const [fieldError, setFieldError] = useState({ email: '', phone: '' });
   const [formData, setFormData] = useState({
     name: '',
@@ -91,11 +93,14 @@ const Onboarding = () => {
   const { login, register } = useContext(AuthContext);
   const navigate = useNavigate();
 
-  // Redirect to dashboard if already logged in
+  // Redirect to dashboard if already logged in; otherwise pre-warm backend & Dashboard chunk
   useEffect(() => {
     if (localStorage.getItem('userToken')) {
       navigate('/dashboard', { replace: true });
+      return;
     }
+    wakeUpBackend();
+    import('./Dashboard').catch(() => {});
   }, [navigate]);
 
   const currentDistricts = statesData[formData.state] || [];
@@ -109,8 +114,9 @@ const Onboarding = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setSubmitting(true); setSubmitSuccess(false);
+    setSubmitting(true); setSubmitSuccess(false); setSlowNotice(false);
     setFieldError({ email: '', phone: '' });
+    const slowTimer = setTimeout(() => setSlowNotice(true), 2500);
     try {
       if (isLogin) {
         const payload = formData.identifier.includes('@')
@@ -121,7 +127,7 @@ const Onboarding = () => {
         setSubmitSuccess(true);
         toast.success("Welcome back!");
         setSubmitting(false);
-        setTimeout(() => navigate('/dashboard'), 600);
+        navigate('/dashboard');
       } else {
         const rawPhone = (formData.phone || '').trim();
         const formattedPhone = rawPhone.startsWith('+') ? rawPhone : `+91${rawPhone}`;
@@ -139,7 +145,7 @@ const Onboarding = () => {
         setSubmitSuccess(true);
         toast.success("Registration successful! Verify OTP.");
         setSubmitting(false);
-        setTimeout(() => setShowOTP(true), 400);
+        setShowOTP(true);
       }
     } catch (err) {
       setSubmitting(false); setSubmitSuccess(false);
@@ -152,6 +158,9 @@ const Onboarding = () => {
       if (message.toLowerCase().includes('email')) setFieldError(prev => ({ ...prev, email: message }));
       else if (message.toLowerCase().includes('phone')) setFieldError(prev => ({ ...prev, phone: message }));
       toast.error(message);
+    } finally {
+      clearTimeout(slowTimer);
+      setSlowNotice(false);
     }
   };
 
@@ -304,6 +313,11 @@ const Onboarding = () => {
             <ProgressButton isLoading={submitting} isSuccess={submitSuccess} className="w-full py-3.5 text-base mt-1">
               {isLogin ? 'Sign In' : 'Create Account'}
             </ProgressButton>
+            {submitting && slowNotice && (
+              <p className="text-center text-xs text-emerald-300/85 animate-pulse mt-1">
+                Waking up server, almost ready...
+              </p>
+            )}
           </motion.form>
         </AnimatePresence>
 

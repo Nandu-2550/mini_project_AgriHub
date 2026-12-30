@@ -5,10 +5,14 @@ import api from '../api/client';
 export function useCachedFetch(cacheKey, endpoint) {
   const [data, setData] = useState(null);
   const [syncedAt, setSyncedAt] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(endpoint));
   const [isStale, setIsStale] = useState(false);
 
   useEffect(() => {
+    if (!endpoint) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
 
     async function load() {
